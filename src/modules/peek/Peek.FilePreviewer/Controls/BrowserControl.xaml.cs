@@ -209,6 +209,9 @@ namespace Peek.FilePreviewer.Controls
                 // This ensures that non-HTML files are displayed with a transparent background.
                 PreviewBrowser.DefaultBackgroundColor = Color.FromArgb(0, 0, 0, 0);
 
+                // Match the app theme from the first frame: with Auto, Edge's PDF viewer first paints its light
+                // background and switches to dark ~150 ms later (a white flash in dark mode).
+                PreviewBrowser.CoreWebView2.Profile.PreferredColorScheme = ActualTheme == ElementTheme.Light ? CoreWebView2PreferredColorScheme.Light : CoreWebView2PreferredColorScheme.Dark;
                 PreviewBrowser.CoreWebView2.Settings.AreDefaultScriptDialogsEnabled = false;
                 PreviewBrowser.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
                 PreviewBrowser.CoreWebView2.Settings.AreDevToolsEnabled = false;
