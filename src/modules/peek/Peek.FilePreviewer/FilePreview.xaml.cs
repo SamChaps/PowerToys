@@ -34,6 +34,9 @@ namespace Peek.FilePreviewer
 
         public event EventHandler<PreviewSizeChangedArgs>? PreviewSizeChanged;
 
+        /// <summary>Raised when the current previewer has content to show (Loaded), or has finally failed.</summary>
+        public event EventHandler? PreviewSettled;
+
         public static readonly DependencyProperty ItemProperty =
         DependencyProperty.Register(
             nameof(Item),
@@ -94,6 +97,11 @@ namespace Peek.FilePreviewer
             // Fallback on DefaultPreviewer if we fail to load the correct Preview
             if (e.PropertyName == nameof(IPreviewer.State))
             {
+                if (Previewer?.State == PreviewState.Loaded || Previewer is IUnsupportedFilePreviewer { State: PreviewState.Error })
+                {
+                    PreviewSettled?.Invoke(this, EventArgs.Empty);
+                }
+
                 if (Previewer?.State == PreviewState.Error)
                 {
                     // Cancel previous loading task
