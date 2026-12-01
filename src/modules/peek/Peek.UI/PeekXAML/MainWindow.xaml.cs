@@ -148,6 +148,9 @@ namespace Peek.UI
 
             if (firstActivation)
             {
+                // Activate() shows the window immediately; keep it cloaked until the first preview has content.
+                SetCloaked(true);
+                BeginReveal();
                 Activate();
                 Initialize(selectedItem);
                 return;
@@ -245,6 +248,7 @@ namespace Peek.UI
                 // Keep teardown best-effort: one failure must not skip later cleanup
                 // or prevent the CLI/-FilePath exit-after-close contract.
                 TryRunUninitializeStep(UninstallKeyboardHook, nameof(UninstallKeyboardHook));
+                TryRunUninitializeStep(CancelReveal, nameof(CancelReveal));
                 TryRunUninitializeStep(this.Restore, "Restore");
                 TryRunUninitializeStep(() => this.Hide(), "Hide");
                 TryRunUninitializeStep(ViewModel.Uninitialize, nameof(ViewModel.Uninitialize));
@@ -304,23 +308,26 @@ namespace Peek.UI
                 this.CenterOnMonitor(foregroundWindowHandle, desiredWindowWidth, desiredWindowHeight);
             }
 
-            // A hidden WinUI window has no frame yet; showing it directly flashes black. Keep it cloaked until XAML has rendered.
+            // Opening from hidden: keep the window cloaked until the preview has content (or a short timeout, after which
+            // the loading state is shown), so the user never sees an empty window that fills in later. A hidden WinUI window
+            // also has no frame yet; uncloaking only after a composed frame avoids a black first frame.
             bool wasHidden = !AppWindow.IsVisible;
             if (wasHidden)
             {
                 SetCloaked(true);
+                BeginReveal();
             }
 
             this.Show();
             WindowHelpers.BringToForeground(this.GetWindowHandle());
-
-            if (wasHidden)
-            {
-                UncloakAfterFirstFrames();
-            }
         }
 
-        private EventHandler<object>? _uncloakOnRendering;
+        private const int RevealTimeoutMs = 200;
+        private const int RevealFallbackMs = 300;
+        private bool _revealPending;
+        private bool _revealTimedOut;
+        private Microsoft.UI.Dispatching.DispatcherQueueTimer? _revealTimer;
+        private EventHandler<object>? _revealOnRendering;
 
         private void SetCloaked(bool cloaked)
         {
@@ -332,41 +339,82 @@ namespace Peek.UI
             }
         }
 
-        private void UncloakAfterFirstFrames()
+        private void BeginReveal()
         {
-            if (_uncloakOnRendering != null)
+            CancelReveal();
+            _revealPending = true;
+            _revealTimedOut = false;
+            _revealTimer ??= DispatcherQueue.CreateTimer();
+            _revealTimer.Interval = TimeSpan.FromMilliseconds(RevealTimeoutMs);
+            _revealTimer.IsRepeating = false;
+            _revealTimer.Tick -= RevealTimer_Tick;
+            _revealTimer.Tick += RevealTimer_Tick;
+            _revealTimer.Start();
+        }
+
+        private void RevealTimer_Tick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+        {
+            if (!_revealPending)
             {
-                Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= _uncloakOnRendering;
+                return;
             }
 
+            if (_revealTimedOut)
+            {
+                // Nothing was composed in time; never leave the window invisible.
+                Reveal();
+                return;
+            }
+
+            // Content is not ready: show the loading state, but only once a frame of it has been composed.
+            _revealTimedOut = true;
+            RevealAfterNextFrames();
+            _revealTimer!.Interval = TimeSpan.FromMilliseconds(RevealFallbackMs);
+            _revealTimer.Start();
+        }
+
+        private void FilePreviewer_PreviewSettled(object? sender, EventArgs e)
+        {
+            if (_revealPending)
+            {
+                RevealAfterNextFrames();
+            }
+        }
+
+        private void RevealAfterNextFrames()
+        {
+            if (_revealOnRendering != null)
+            {
+                return;
+            }
+
+            // Rendering fires before a frame is drawn; the second one means the frame is on its way to DWM.
             int frames = 0;
-            void Uncloak()
-            {
-                Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= _uncloakOnRendering;
-                _uncloakOnRendering = null;
-                SetCloaked(false);
-            }
-
-            // Rendering fires before a frame is drawn; the second one means the first frame is on its way to DWM.
-            _uncloakOnRendering = (_, _) =>
+            _revealOnRendering = (_, _) =>
             {
                 if (++frames >= 2)
                 {
-                    Uncloak();
+                    Reveal();
                 }
             };
-            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += _uncloakOnRendering;
+            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += _revealOnRendering;
+        }
 
-            // Fallback so the window can never stay invisible if XAML stops rendering.
-            var pending = _uncloakOnRendering;
-            DispatcherQueue.TryEnqueue(async () =>
+        private void Reveal()
+        {
+            CancelReveal();
+            SetCloaked(false);
+        }
+
+        private void CancelReveal()
+        {
+            _revealPending = false;
+            _revealTimer?.Stop();
+            if (_revealOnRendering != null)
             {
-                await Task.Delay(250);
-                if (_uncloakOnRendering == pending)
-                {
-                    Uncloak();
-                }
-            });
+                Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= _revealOnRendering;
+                _revealOnRendering = null;
+            }
         }
 
         private Size GetMonitorMaxContentSize(Size monitorSize, double scaling)
