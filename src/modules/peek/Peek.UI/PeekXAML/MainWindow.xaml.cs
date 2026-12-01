@@ -249,6 +249,11 @@ namespace Peek.UI
                 // or prevent the CLI/-FilePath exit-after-close contract.
                 TryRunUninitializeStep(UninstallKeyboardHook, nameof(UninstallKeyboardHook));
                 TryRunUninitializeStep(CancelReveal, nameof(CancelReveal));
+
+                // Cloak first: the window leaves the screen at once with its content intact. Hiding an uncloaked window
+                // plays the DWM hide animation while the content is restored and cleared, which shows up as a flash.
+                // The next show keeps the window cloaked until the preview has content (see Reveal).
+                TryRunUninitializeStep(() => SetCloaked(true), nameof(SetCloaked));
                 TryRunUninitializeStep(this.Restore, "Restore");
                 TryRunUninitializeStep(() => this.Hide(), "Hide");
                 TryRunUninitializeStep(ViewModel.Uninitialize, nameof(ViewModel.Uninitialize));
