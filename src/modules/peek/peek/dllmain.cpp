@@ -337,6 +337,12 @@ private:
         return FindWindowEx(windowHandle, NULL, L"SHELLDLL_DefView", NULL);
     }
 
+    bool is_cabinet_window(HWND windowHandle)
+    {
+        wchar_t className[32];
+        return windowHandle != NULL && GetClassName(windowHandle, className, ARRAYSIZE(className)) != 0 && wcscmp(className, L"CabinetWClass") == 0;
+    }
+
     inline std::wstring GetErrorString(HRESULT handle)
     {
         _com_error err(handle);
@@ -630,6 +636,21 @@ public:
             if (spaceMode && g_foregroundHookActive.load(std::memory_order_relaxed))
             {
                 eligible = g_foregroundEligible.load(std::memory_order_relaxed);
+
+                // The cache is computed shortly after a foreground change. A newly opened Explorer window can be
+                // missing from IShellWindows at that point, leaving the cache stale until the next focus change.
+                // When the cache says no but the foreground window is an Explorer folder window (CabinetWClass) or the
+                // desktop, trust the window class. This is a cheap check, so typing in other apps stays fast, and it avoids
+                // enumerating shell windows over COM inside the keyboard hook while a new Explorer window is starting.
+                if (!eligible)
+                {
+                    const HWND foreground = GetForegroundWindow();
+                    if (is_cabinet_window(foreground) || is_desktop_window(foreground))
+                    {
+                        eligible = true;
+                        g_foregroundEligible.store(true, std::memory_order_relaxed);
+                    }
+                }
             }
             else
             {
