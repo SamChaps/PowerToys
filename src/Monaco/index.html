@@ -26,9 +26,29 @@
         var editor;
 
         // Code taken from https://stackoverflow.com/a/30106551/14774889
-        var code = decodeURIComponent(atob(base64code).split('').map(function (c) {
-            return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
-        }).join(''));
+        function decodeCode(b64) {
+            return decodeURIComponent(atob(b64).split('').map(function (c) {
+                return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
+            }).join(''));
+        }
+
+        var code = decodeCode(base64code);
+
+        // Lets a host (Peek) reuse this page for the next file instead of navigating to a new one.
+        // Returns false when the editor is not ready or the display settings differ; the host then navigates.
+        function ptSetContent(newBase64, newLang, newTheme, newWrap, newMinimap, newSticky, newFontSize) {
+            var newMonacoTheme = (newTheme == "dark") ? "vs-dark" : "vs";
+            if (!editor || newMonacoTheme !== theme || newWrap !== wrap || newMinimap !== minimap || newSticky !== stickyScroll || newFontSize !== fontSize) {
+                return false;
+            }
+
+            var model = editor.getModel();
+            monaco.editor.setModelLanguage(model, newLang);
+            model.setValue(decodeCode(newBase64));
+            editor.setScrollPosition({ scrollTop: 0, scrollLeft: 0 });
+            editor.setSelection(new monaco.Selection(1, 1, 1, 1));
+            return true;
+        }
 
         // Called by Peek's context menu through ExecuteScriptAsync.
         function runToggleTextWrapCommand() {
