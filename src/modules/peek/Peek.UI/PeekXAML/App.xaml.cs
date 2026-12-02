@@ -143,6 +143,13 @@ namespace Peek.UI
                 EtwTrace?.Dispose();
                 Environment.Exit(0);
             });
+
+            // Constructing MainWindow (XAML parsing, control templates) is most of the cold first-activation cost. Do it at low
+            // priority after launch; the window is not shown or activated, so focus and the screen are unaffected.
+            Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread().TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                Window ??= new MainWindow();
+            });
         }
 
         private void TryHandleRunnerLaunch(int powerToysRunnerPid)
@@ -246,13 +253,10 @@ namespace Peek.UI
                 _selectedItem = new SelectedItemByWindowHandle(foregroundWindowHandle);
             }
 
-            bool firstActivation = false;
+            Window ??= new MainWindow();
 
-            if (Window == null)
-            {
-                firstActivation = true;
-                Window = new MainWindow();
-            }
+            // The window may have been pre-created at launch; it still needs its first Activate() to load its content.
+            bool firstActivation = !Window.HasBeenActivated;
 
             Window.Toggle(firstActivation, _selectedItem, _launchedFromCli);
             _launchedFromCli = false;
