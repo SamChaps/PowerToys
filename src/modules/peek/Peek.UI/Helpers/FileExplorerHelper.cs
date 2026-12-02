@@ -24,15 +24,21 @@ namespace Peek.UI.Helpers
 #pragma warning disable CsWinRT1033
         internal static IShellItemArray? GetSelectedItems(HWND foregroundWindowHandle)
         {
-            return GetItemsInternal(foregroundWindowHandle, onlySelectedFiles: true);
+            var shellBrowser = GetShellBrowser(foregroundWindowHandle);
+            return shellBrowser == null ? null : GetShellItemArray(shellBrowser, onlySelectedFiles: true);
         }
 
         internal static IShellItemArray? GetItems(HWND foregroundWindowHandle)
         {
-            return GetItemsInternal(foregroundWindowHandle, onlySelectedFiles: false);
+            var shellBrowser = GetShellBrowser(foregroundWindowHandle);
+            return shellBrowser == null ? null : GetShellItemArray(shellBrowser, onlySelectedFiles: false);
         }
 
-        private static IShellItemArray? GetItemsInternal(HWND foregroundWindowHandle, bool onlySelectedFiles)
+        /// <summary>
+        /// Finds the shell browser of the window's active tab (or the desktop). Resolve it once and reuse it
+        /// for several queries: each lookup is a cross-process walk over all Explorer windows.
+        /// </summary>
+        internal static IShellBrowser? GetShellBrowser(HWND foregroundWindowHandle)
         {
             // If the caret is visible, we assume the user is typing and we don't want to interfere with that
             if (CaretVisible(foregroundWindowHandle))
@@ -41,15 +47,15 @@ namespace Peek.UI.Helpers
             }
             else if (foregroundWindowHandle.IsDesktopWindow())
             {
-                return GetItemsFromDesktop(foregroundWindowHandle, onlySelectedFiles);
+                return GetDesktopShellBrowser();
             }
             else
             {
-                return GetItemsFromFileExplorer(foregroundWindowHandle, onlySelectedFiles);
+                return GetFileExplorerShellBrowser(foregroundWindowHandle);
             }
         }
 
-        private static IShellItemArray? GetItemsFromDesktop(HWND foregroundWindowHandle, bool onlySelectedFiles)
+        private static IShellBrowser GetDesktopShellBrowser()
         {
             const int SWC_DESKTOP = 8;
             const int SWFO_NEEDDISPATCH = 1;
@@ -61,45 +67,35 @@ namespace Peek.UI.Helpers
             object? oNull2 = null;
 
             var serviceProvider = (IServiceProvider)shellWindows.FindWindowSW(ref oNull1, ref oNull2, SWC_DESKTOP, out int pHWND, SWFO_NEEDDISPATCH);
-            var shellBrowser = (IShellBrowser)serviceProvider.QueryService(PInvoke_PeekUI.SID_STopLevelBrowser, typeof(IShellBrowser).GUID);
-
-            IShellItemArray? shellItemArray = GetShellItemArray(shellBrowser, onlySelectedFiles);
-            return shellItemArray;
+            return (IShellBrowser)serviceProvider.QueryService(PInvoke_PeekUI.SID_STopLevelBrowser, typeof(IShellBrowser).GUID);
         }
 
-        private static IShellItemArray? GetItemsFromFileExplorer(HWND foregroundWindowHandle, bool onlySelectedFiles)
+        private static IShellBrowser? GetFileExplorerShellBrowser(HWND foregroundWindowHandle)
         {
-            IShellItemArray? shellItemArray = null;
-
             var activeTab = foregroundWindowHandle.GetActiveTab();
 
             var shell = new Shell32.Shell();
             ShellWindows shellWindows = shell.Windows();
             foreach (IWebBrowserApp webBrowserApp in shellWindows)
             {
-                if (webBrowserApp.Document is Shell32.IShellFolderViewDual2 shellFolderView)
+                // Compare the window first: Document is a more expensive cross-process call.
+                if (webBrowserApp.HWND == foregroundWindowHandle && webBrowserApp.Document is Shell32.IShellFolderViewDual2)
                 {
-                    var folderTitle = shellFolderView.Folder.Title;
+                    var serviceProvider = (IServiceProvider)webBrowserApp;
+                    var shellBrowser = (IShellBrowser)serviceProvider.QueryService(PInvoke_PeekUI.SID_STopLevelBrowser, typeof(IShellBrowser).GUID);
+                    shellBrowser.GetWindow(out IntPtr shellBrowserHandle);
 
-                    if (webBrowserApp.HWND == foregroundWindowHandle)
+                    if (activeTab == shellBrowserHandle)
                     {
-                        var serviceProvider = (IServiceProvider)webBrowserApp;
-                        var shellBrowser = (IShellBrowser)serviceProvider.QueryService(PInvoke_PeekUI.SID_STopLevelBrowser, typeof(IShellBrowser).GUID);
-                        shellBrowser.GetWindow(out IntPtr shellBrowserHandle);
-
-                        if (activeTab == shellBrowserHandle)
-                        {
-                            shellItemArray = GetShellItemArray(shellBrowser, onlySelectedFiles);
-                            return shellItemArray;
-                        }
+                        return shellBrowser;
                     }
                 }
             }
 
-            return shellItemArray;
+            return null;
         }
 
-        private static IShellItemArray? GetShellItemArray(IShellBrowser shellBrowser, bool onlySelectedFiles)
+        internal static IShellItemArray? GetShellItemArray(IShellBrowser shellBrowser, bool onlySelectedFiles)
         {
             var shellViewObject = shellBrowser.QueryActiveShellView();
             var shellView = shellViewObject as IFolderView;
