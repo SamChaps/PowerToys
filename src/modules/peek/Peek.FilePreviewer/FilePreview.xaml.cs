@@ -84,6 +84,70 @@ namespace Peek.FilePreviewer
             InitializeComponent();
         }
 
+        private int _browserRevealFrames = -1;
+        private bool _browserJustHidden;
+        private PreviewSize? _lastPreviewSize;
+
+        /// <summary>
+        /// Shows the browser only when its previewer has loaded, two frames later. While another previewer is shown the
+        /// WebView2 stays in the tree (transparent, not hit-testable) instead of being collapsed: a collapsed WebView2 stops
+        /// composing, and when shown again it first presents its last frame (the previous file, e.g. a white page in dark mode).
+        /// </summary>
+        private void UpdateBrowserPresentation()
+        {
+            if (BrowserPreviewer != null && Previewer?.State == PreviewState.Loaded)
+            {
+                BrowserPreview.Visibility = Visibility.Visible;
+                BrowserPreview.IsHitTestVisible = true;
+                if (_browserRevealFrames < 0)
+                {
+                    Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += BrowserReveal_Rendering;
+                }
+
+                _browserRevealFrames = 0;
+                return;
+            }
+
+            StopBrowserReveal();
+            BrowserPreview.Opacity = 0;
+            BrowserPreview.IsHitTestVisible = false;
+        }
+
+        private void BrowserReveal_Rendering(object? sender, object e)
+        {
+            if (++_browserRevealFrames >= 2)
+            {
+                StopBrowserReveal();
+                BrowserPreview.Opacity = 1;
+            }
+        }
+
+        private void StopBrowserReveal()
+        {
+            if (_browserRevealFrames >= 0)
+            {
+                Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= BrowserReveal_Rendering;
+                _browserRevealFrames = -1;
+            }
+        }
+
+        private static Task WaitFramesAsync(int count)
+        {
+            var tcs = new TaskCompletionSource();
+            int frames = 0;
+            EventHandler<object>? handler = null;
+            handler = (_, _) =>
+            {
+                if (++frames >= count)
+                {
+                    Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= handler;
+                    tcs.TrySetResult();
+                }
+            };
+            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += handler;
+            return tcs.Task;
+        }
+
         public void Dispose()
         {
             _cancellationTokenSource.Dispose();
@@ -94,6 +158,8 @@ namespace Peek.FilePreviewer
             // Fallback on DefaultPreviewer if we fail to load the correct Preview
             if (e.PropertyName == nameof(IPreviewer.State))
             {
+                UpdateBrowserPresentation();
+
                 if (Previewer?.State == PreviewState.Error)
                 {
                     // Cancel previous loading task
@@ -277,6 +343,16 @@ namespace Peek.FilePreviewer
             if (Previewer != null)
             {
                 var previewSize = await Previewer.GetPreviewSizeAsync(cancellationToken);
+                bool resize = previewSize != _lastPreviewSize;
+                _lastPreviewSize = previewSize;
+                if (_browserJustHidden && resize)
+                {
+                    // Resize only once the frame without the old page is composed; the WebView2 otherwise draws it at the new size.
+                    await Task.WhenAny(WaitFramesAsync(2), Task.Delay(100, CancellationToken.None));
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+
+                _browserJustHidden = false;
                 PreviewSizeChanged?.Invoke(this, new PreviewSizeChangedArgs(previewSize));
             }
         }
@@ -312,6 +388,11 @@ namespace Peek.FilePreviewer
 
         partial void OnPreviewerChanging(IPreviewer? value)
         {
+            _browserJustHidden = value is not null && BrowserPreview.Visibility == Visibility.Visible && BrowserPreview.Opacity > 0;
+            StopBrowserReveal();
+            BrowserPreview.Opacity = 0;
+            BrowserPreview.IsHitTestVisible = false;
+
             VideoPreview.MediaPlayer.Pause();
             VideoPreview.MediaPlayer.Source = null;
             VideoPreview.Source = null;
@@ -340,6 +421,7 @@ namespace Peek.FilePreviewer
         {
             // Ensure the media transport controls are only present when viewing video media.
             VideoPreview.MediaPlayer.CommandManager.IsEnabled = value is IVideoPreviewer;
+            UpdateBrowserPresentation();
         }
 
         private void BrowserPreview_DOMContentLoaded(Microsoft.Web.WebView2.Core.CoreWebView2 sender, Microsoft.Web.WebView2.Core.CoreWebView2DOMContentLoadedEventArgs args)
