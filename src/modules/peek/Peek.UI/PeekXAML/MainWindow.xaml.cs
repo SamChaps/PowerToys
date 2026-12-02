@@ -136,6 +136,8 @@ namespace Peek.UI
             return await DeleteConfirmationDialog.ShowAsync();
         }
 
+        public bool HasBeenActivated { get; private set; }
+
         /// <summary>
         /// Toggling the window visibility and querying files when necessary.
         /// </summary>
@@ -152,6 +154,7 @@ namespace Peek.UI
                 SetCloaked(true);
                 BeginReveal();
                 Activate();
+                HasBeenActivated = true;
                 Initialize(selectedItem);
                 return;
             }
