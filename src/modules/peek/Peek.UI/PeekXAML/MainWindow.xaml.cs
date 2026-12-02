@@ -138,6 +138,59 @@ namespace Peek.UI
 
         public bool HasBeenActivated { get; private set; }
 
+        private const int PrewarmShowMs = 5000;
+        private bool _prewarmShown;
+        private Microsoft.UI.Dispatching.DispatcherQueueTimer? _prewarmTimer;
+
+        /// <summary>
+        /// Shows the pre-created window cloaked and without activation, so its content loads and the browser can
+        /// pre-load the Monaco page, then hides it again. Nothing appears on screen, in the taskbar or in Alt+Tab.
+        /// </summary>
+        public void PrewarmContent()
+        {
+            if (HasBeenActivated || _prewarmShown)
+            {
+                return;
+            }
+
+            try
+            {
+                _prewarmShown = true;
+                SetCloaked(true);
+                AppWindow.IsShownInSwitchers = false;
+                AppWindow.Show(false);
+                FilePreviewer.PrewarmBrowser();
+
+                _prewarmTimer = DispatcherQueue.CreateTimer();
+                _prewarmTimer.Interval = TimeSpan.FromMilliseconds(PrewarmShowMs);
+                _prewarmTimer.IsRepeating = false;
+                _prewarmTimer.Tick += (s, e) => EndPrewarmShow();
+                _prewarmTimer.Start();
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("Pre-warm show failed.", ex);
+                EndPrewarmShow();
+            }
+        }
+
+        private void EndPrewarmShow()
+        {
+            if (!_prewarmShown)
+            {
+                return;
+            }
+
+            _prewarmShown = false;
+            _prewarmTimer?.Stop();
+            FilePreviewer.EndPrewarmBrowser();
+            AppWindow.IsShownInSwitchers = true;
+            if (!HasBeenActivated)
+            {
+                AppWindow.Hide();
+            }
+        }
+
         /// <summary>
         /// Toggling the window visibility and querying files when necessary.
         /// </summary>
@@ -155,6 +208,7 @@ namespace Peek.UI
                 BeginReveal();
                 Activate();
                 HasBeenActivated = true;
+                EndPrewarmShow();
                 Initialize(selectedItem);
                 return;
             }

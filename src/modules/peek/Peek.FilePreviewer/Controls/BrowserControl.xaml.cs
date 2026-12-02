@@ -107,6 +107,11 @@ namespace Peek.FilePreviewer.Controls
         private bool _monacoPageLoaded;
         private bool _navigatingToMonaco;
 
+        // Pre-warm: an empty Monaco page loaded while the window is hidden, so the first code file reuses it.
+        private Uri? _prewarmPage;
+        private bool _prewarming;
+        private bool _scriptSettingsChangedByPrewarm;
+
         public bool CustomContextMenu
         {
             get
@@ -154,6 +159,8 @@ namespace Peek.FilePreviewer.Controls
 
             if (Source != null && PreviewBrowser.CoreWebView2 != null)
             {
+                _prewarming = false;
+                RestoreScriptSettingsAfterPrewarm();
                 _monacoPageLoaded = false;
                 _navigatingToMonaco = MonacoScript != null;
 
@@ -236,9 +243,50 @@ namespace Peek.FilePreviewer.Controls
                 return false;
             }
 
+            RestoreScriptSettingsAfterPrewarm();
             _navigatedUri = source;
             DOMContentLoaded?.Invoke(core, null);
             return true;
+        }
+
+        /// <summary>
+        /// Loads an empty Monaco page (with the current editor options) while nothing is previewed, so the first
+        /// code/text file only pushes its content into it instead of paying the page load and editor start-up.
+        /// </summary>
+        public void PrewarmMonaco(Uri page)
+        {
+            _prewarmPage = page;
+            StartPrewarm();
+        }
+
+        private void StartPrewarm()
+        {
+            var core = PreviewBrowser.CoreWebView2;
+            var page = _prewarmPage;
+            if (page == null || core == null || Source != null)
+            {
+                return;
+            }
+
+            _prewarmPage = null;
+            core.Settings.IsScriptEnabled = true;
+            core.SetVirtualHostNameToFolderMapping(Microsoft.PowerToys.FilePreviewCommon.MonacoHelper.VirtualHostName, Microsoft.PowerToys.FilePreviewCommon.MonacoHelper.MonacoDirectory, CoreWebView2HostResourceAccessKind.Allow);
+            _scriptSettingsChangedByPrewarm = true;
+            _navigatedUri = null;
+            _monacoPageLoaded = false;
+            _navigatingToMonaco = true;
+            _prewarming = true;
+            core.Navigate(page.ToString());
+        }
+
+        // The pre-warm enabled scripts regardless of IsDevFilePreview; re-apply the real file's settings.
+        private void RestoreScriptSettingsAfterPrewarm()
+        {
+            if (_scriptSettingsChangedByPrewarm)
+            {
+                _scriptSettingsChangedByPrewarm = false;
+                OnIsDevFilePreviewChanged();
+            }
         }
 
         private void OnIsDevFilePreviewChanged()
@@ -312,6 +360,7 @@ namespace Peek.FilePreviewer.Controls
             }
 
             Navigate();
+            StartPrewarm();
         }
 
         private List<MenuFlyoutItemBase> CreateCustomContextMenuItems(CoreWebView2 sender, ContextMenuSession session)
@@ -516,6 +565,10 @@ namespace Peek.FilePreviewer.Controls
         private void CoreWebView2_DOMContentLoaded(CoreWebView2 sender, CoreWebView2DOMContentLoadedEventArgs args)
         {
             _monacoPageLoaded = _navigatingToMonaco;
+            if (_prewarming)
+            {
+                return;
+            }
 
             // If the file being previewed is HTML or HTM, reset the background color to its original state.
             // This is done to ensure that HTML and HTM files are displayed as intended, with their own background settings.
@@ -562,6 +615,17 @@ namespace Peek.FilePreviewer.Controls
 
         private void PreviewWV2_NavigationCompleted(WebView2 sender, CoreWebView2NavigationCompletedEventArgs args)
         {
+            if (_prewarming)
+            {
+                _prewarming = false;
+                if (!args.IsSuccess)
+                {
+                    _monacoPageLoaded = false;
+                }
+
+                return;
+            }
+
             if (args.IsSuccess)
             {
                 _navigatedUri = Source;

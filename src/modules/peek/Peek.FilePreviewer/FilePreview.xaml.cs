@@ -17,6 +17,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.Web.WebView2.Core;
+using Peek.Common.Constants;
 using Peek.Common.Extensions;
 using Peek.Common.Helpers;
 using Peek.Common.Models;
@@ -90,6 +91,34 @@ namespace Peek.FilePreviewer
         public void Dispose()
         {
             _cancellationTokenSource.Dispose();
+        }
+
+        /// <summary>
+        /// Loads an empty Monaco page into the browser while nothing is previewed (see <see cref="Controls.BrowserControl.PrewarmMonaco"/>).
+        /// </summary>
+        public void PrewarmBrowser()
+        {
+            try
+            {
+                var settings = Application.Current.GetService<IPreviewSettings>();
+                var page = MonacoHelper.PreviewTempFile(string.Empty, ".txt", TempFolderPath.Path, settings.SourceCodeTryFormat, settings.SourceCodeWrapText, settings.SourceCodeStickyScroll, settings.SourceCodeFontSize, settings.SourceCodeMinimap, out _);
+                BrowserPreview.PrewarmMonaco(new Uri(page));
+
+                // Visible (in the still-cloaked window) so the renderer lays out and paints the editor once.
+                BrowserPreview.Visibility = Visibility.Visible;
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("Monaco pre-warm failed. " + ex.Message);
+            }
+        }
+
+        public void EndPrewarmBrowser()
+        {
+            if (BrowserPreviewer == null)
+            {
+                BrowserPreview.Visibility = Visibility.Collapsed;
+            }
         }
 
         private async void Previewer_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
