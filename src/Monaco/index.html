@@ -30,6 +30,33 @@
             return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
         }).join(''));
 
+        // Lets a host (Peek) reuse this page for the next file instead of navigating to a new one.
+        // The new text is read from contentUrl (a UTF-8 file the host wrote next to the page), so no
+        // large script crosses from the host into WebView2.
+        // Returns false when the editor is not ready, the display settings differ or the read fails; the host then navigates.
+        function ptSetContent(contentUrl, newLang, newTheme, newWrap, newMinimap, newSticky, newFontSize) {
+            var newMonacoTheme = (newTheme == "dark") ? "vs-dark" : "vs";
+            if (!editor || newMonacoTheme !== theme || newWrap !== wrap || newMinimap !== minimap || newSticky !== stickyScroll || newFontSize !== fontSize) {
+                return false;
+            }
+
+            // Synchronous so that the host's ExecuteScriptAsync returns only after the content is set.
+            var request = new XMLHttpRequest();
+            request.open("GET", contentUrl, false);
+            request.overrideMimeType("text/plain; charset=utf-8");
+            request.send(null);
+            if (request.status !== 200) {
+                return false;
+            }
+
+            var model = editor.getModel();
+            monaco.editor.setModelLanguage(model, newLang);
+            model.setValue(request.responseText);
+            editor.setScrollPosition({ scrollTop: 0, scrollLeft: 0 });
+            editor.setSelection(new monaco.Selection(1, 1, 1, 1));
+            return true;
+        }
+
         // Called by Peek's context menu through ExecuteScriptAsync.
         function runToggleTextWrapCommand() {
             wrap = !wrap;
