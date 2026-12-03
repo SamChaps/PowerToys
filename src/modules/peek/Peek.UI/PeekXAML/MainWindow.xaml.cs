@@ -249,6 +249,7 @@ namespace Peek.UI
                 // or prevent the CLI/-FilePath exit-after-close contract.
                 TryRunUninitializeStep(UninstallKeyboardHook, nameof(UninstallKeyboardHook));
                 TryRunUninitializeStep(CancelReveal, nameof(CancelReveal));
+                TryRunUninitializeStep(StopOpenAnimation, nameof(StopOpenAnimation));
 
                 // Cloak first: the window leaves the screen at once with its content intact. Hiding an uncloaked window
                 // plays the DWM hide animation while the content is restored and cleared, which shows up as a flash.
@@ -310,6 +311,7 @@ namespace Peek.UI
 
             if (!TitleBarControl.Pinned)
             {
+                StopOpenAnimation();
                 this.CenterOnMonitor(foregroundWindowHandle, desiredWindowWidth, desiredWindowHeight);
             }
 
@@ -408,7 +410,63 @@ namespace Peek.UI
         private void Reveal()
         {
             CancelReveal();
+            StartOpenAnimation();
             SetCloaked(false);
+        }
+
+        // Open animation: the content is already composed when the window is uncloaked, and the whole window (frame,
+        // shadow, content) rises a few pixels into place. Content opacity and scale are not animated: WebView2 content
+        // is not drawn while the root visual animates, which shows blank frames.
+        private const int OpenAnimationMs = 140;
+        private const int OpenAnimationRisePx = 14;
+        private EventHandler<object>? _openAnimationOnRendering;
+        private Windows.Graphics.PointInt32 _openAnimationTarget;
+
+        private void StartOpenAnimation()
+        {
+            StopOpenAnimation();
+            if (TitleBarControl.Pinned)
+            {
+                return;
+            }
+
+            try
+            {
+                _openAnimationTarget = AppWindow.Position;
+                AppWindow.Move(new Windows.Graphics.PointInt32(_openAnimationTarget.X, _openAnimationTarget.Y + OpenAnimationRisePx));
+
+                var started = System.Diagnostics.Stopwatch.StartNew();
+                _openAnimationOnRendering = (s, e) =>
+                {
+                    double t = Math.Min(1, started.Elapsed.TotalMilliseconds / OpenAnimationMs);
+                    double eased = 1 - Math.Pow(1 - t, 3);
+                    int y = _openAnimationTarget.Y + (int)Math.Round(OpenAnimationRisePx * (1 - eased));
+                    AppWindow.Move(new Windows.Graphics.PointInt32(_openAnimationTarget.X, y));
+                    if (t >= 1)
+                    {
+                        StopOpenAnimation();
+                    }
+                };
+                Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += _openAnimationOnRendering;
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("Open animation failed.", ex);
+                StopOpenAnimation();
+            }
+        }
+
+        // Stops the open animation and puts the window at its final position.
+        private void StopOpenAnimation()
+        {
+            if (_openAnimationOnRendering == null)
+            {
+                return;
+            }
+
+            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= _openAnimationOnRendering;
+            _openAnimationOnRendering = null;
+            AppWindow.Move(_openAnimationTarget);
         }
 
         private void CancelReveal()
