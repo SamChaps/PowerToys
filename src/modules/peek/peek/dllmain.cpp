@@ -57,6 +57,63 @@ namespace
     HANDLE g_foregroundDebounceTimer = nullptr; // One-shot scheduled timer
     std::atomic<DWORD> g_foregroundLastScheduleTick{ 0 }; // Tick count when timer last scheduled
 
+    // Type-to-navigate: in Explorer, typing selects the item whose name starts with the typed text, and the text may
+    // contain spaces ("image 3"). A Space typed shortly after a character is part of that text, not a Peek activation.
+    HHOOK g_typingHook = nullptr; // Low-level keyboard hook that only records when a character was last typed
+    std::atomic<ULONGLONG> g_lastTypedTick{ 0 }; // GetTickCount64 of the last typed character; 0: no type-to-navigate text in progress
+
+    constexpr bool is_type_ahead_key(DWORD vk)
+    {
+        return (vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z') || (vk >= VK_NUMPAD0 && vk <= VK_DIVIDE) ||
+               (vk >= VK_OEM_1 && vk <= VK_OEM_3) || (vk >= VK_OEM_4 && vk <= VK_OEM_8) || vk == VK_OEM_102 || vk == VK_PACKET;
+    }
+
+    constexpr bool is_modifier_key(DWORD vk)
+    {
+        return vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT || vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL ||
+               vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU || vk == VK_LWIN || vk == VK_RWIN || vk == VK_CAPITAL;
+    }
+
+    LRESULT CALLBACK TypingKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam)
+    {
+        if (nCode == HC_ACTION && (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN))
+        {
+            const auto* key = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
+            if (key->vkCode != VK_SPACE && !is_modifier_key(key->vkCode))
+            {
+                const bool chord = (GetAsyncKeyState(VK_CONTROL) & 0x8000) || (GetAsyncKeyState(VK_MENU) & 0x8000) ||
+                                   (GetAsyncKeyState(VK_LWIN) & 0x8000) || (GetAsyncKeyState(VK_RWIN) & 0x8000);
+
+                // Any other key (arrows, Enter, Esc, shortcuts) ends the typed text.
+                g_lastTypedTick.store(!chord && is_type_ahead_key(key->vkCode) ? GetTickCount64() : 0, std::memory_order_relaxed);
+            }
+        }
+
+        return CallNextHookEx(nullptr, nCode, wParam, lParam);
+    }
+
+    // True when Space continues text the user is typing (Explorer's type-to-navigate); it then belongs to Explorer.
+    bool is_typing_space()
+    {
+        const ULONGLONG last = g_lastTypedTick.load(std::memory_order_relaxed);
+        if (last == 0)
+        {
+            return false;
+        }
+
+        // Explorer's type-to-navigate text expires after twice the double-click time (1 s by default).
+        const ULONGLONG now = GetTickCount64();
+        if (now - last >= static_cast<ULONGLONG>(GetDoubleClickTime()) * 2)
+        {
+            g_lastTypedTick.store(0, std::memory_order_relaxed);
+            return false;
+        }
+
+        // The Space is part of the text: the text may continue after it ("image 3").
+        g_lastTypedTick.store(now, std::memory_order_relaxed);
+        return true;
+    }
+
     Peek* g_instance = nullptr; // pointer to active instance (global Peek)
 }
 
@@ -263,10 +320,24 @@ private:
             g_foregroundHookActive.store(false, std::memory_order_relaxed);
             Logger::warn(L"Peek failed to install foreground hook. Falling back to polling.");
         }
+
+        g_lastTypedTick.store(0, std::memory_order_relaxed);
+        g_typingHook = SetWindowsHookEx(WH_KEYBOARD_LL, TypingKeyboardProc, GetModuleHandle(nullptr), 0);
+        if (!g_typingHook)
+        {
+            Logger::warn(L"Peek failed to install the type-to-navigate keyboard hook: {}", get_last_error_or_default(GetLastError()));
+        }
     }
 
     void uninstall_foreground_hook()
     {
+        if (g_typingHook)
+        {
+            UnhookWindowsHookEx(g_typingHook);
+            g_typingHook = nullptr;
+        }
+        g_lastTypedTick.store(0, std::memory_order_relaxed);
+
         if (g_foregroundHook)
         {
             UnhookWinEvent(g_foregroundHook);
@@ -629,7 +700,7 @@ public:
             bool eligible = false;
             if (spaceMode && g_foregroundHookActive.load(std::memory_order_relaxed))
             {
-                eligible = g_foregroundEligible.load(std::memory_order_relaxed);
+                eligible = g_foregroundEligible.load(std::memory_order_relaxed) && !is_typing_space();
             }
             else
             {
