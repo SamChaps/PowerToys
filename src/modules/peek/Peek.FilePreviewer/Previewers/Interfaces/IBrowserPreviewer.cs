@@ -13,5 +13,8 @@ namespace Peek.FilePreviewer.Previewers.Interfaces
         public bool IsDevFilePreview { get; }
 
         public bool CustomContextMenu { get; }
+
+        /// <summary>Gets a script that shows the same content in an already loaded Monaco page, or null.</summary>
+        public string? MonacoScript { get; }
     }
 }

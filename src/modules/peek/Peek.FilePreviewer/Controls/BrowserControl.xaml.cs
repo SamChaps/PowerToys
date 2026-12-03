@@ -87,6 +87,26 @@ namespace Peek.FilePreviewer.Controls
             typeof(BrowserControl),
             null);
 
+        public static readonly DependencyProperty MonacoScriptProperty = DependencyProperty.Register(
+            nameof(MonacoScript),
+            typeof(string),
+            typeof(BrowserControl),
+            null);
+
+        /// <summary>
+        /// Gets or sets a script that shows <see cref="Source"/>'s content in an already loaded Monaco page.
+        /// When set, a Monaco page that is still loaded is reused instead of navigating.
+        /// </summary>
+        public string? MonacoScript
+        {
+            get { return (string?)GetValue(MonacoScriptProperty); }
+            set { SetValue(MonacoScriptProperty, value); }
+        }
+
+        // True when the current page is a Monaco page (it may still be initialising its editor).
+        private bool _monacoPageLoaded;
+        private bool _navigatingToMonaco;
+
         public bool CustomContextMenu
         {
             get
@@ -134,6 +154,9 @@ namespace Peek.FilePreviewer.Controls
 
             if (Source != null && PreviewBrowser.CoreWebView2 != null)
             {
+                _monacoPageLoaded = false;
+                _navigatingToMonaco = MonacoScript != null;
+
                 /* CoreWebView2.Navigate() will always trigger a navigation even if the content/URI is the same.
                  * Use WebView2.Source to avoid re-navigating to the same content. */
                 _currentSourceUri = Source;
@@ -148,7 +171,7 @@ namespace Peek.FilePreviewer.Controls
             }
         }
 
-        private void SourcePropertyChanged()
+        private async void SourcePropertyChanged()
         {
             CloseActiveContextMenu();
             OpenUriDialog.Hide();
@@ -156,6 +179,11 @@ namespace Peek.FilePreviewer.Controls
             // Setting the background color to transparent.
             // This ensures that non-HTML files are displayed with a transparent background.
             PreviewBrowser.DefaultBackgroundColor = Color.FromArgb(0, 0, 0, 0);
+
+            if (await TryReuseMonacoPageAsync())
+            {
+                return;
+            }
 
             Navigate();
         }
@@ -172,6 +200,47 @@ namespace Peek.FilePreviewer.Controls
             activeContextMenu?.Close();
         }
 
+        /// <summary>
+        /// Pushes the new content into the loaded Monaco page (skips page load and editor start-up).
+        /// Returns false when the page cannot be reused; the caller then navigates.
+        /// </summary>
+        private async Task<bool> TryReuseMonacoPageAsync()
+        {
+            var source = Source;
+            var script = MonacoScript;
+            var core = PreviewBrowser.CoreWebView2;
+            if (source == null || script == null || !_monacoPageLoaded || core == null)
+            {
+                return false;
+            }
+
+            string result;
+            try
+            {
+                result = await core.ExecuteScriptAsync(script);
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("Reusing the Monaco page failed. " + ex.Message);
+                return false;
+            }
+
+            if (!ReferenceEquals(Source, source))
+            {
+                // A newer Source arrived while the script ran; its own change handler takes over.
+                return true;
+            }
+
+            if (result != "true")
+            {
+                return false;
+            }
+
+            _navigatedUri = source;
+            DOMContentLoaded?.Invoke(core, null);
+            return true;
+        }
+
         private void OnIsDevFilePreviewChanged()
         {
             if (PreviewBrowser.CoreWebView2 != null)
@@ -180,6 +249,7 @@ namespace Peek.FilePreviewer.Controls
                 if (IsDevFilePreview)
                 {
                     PreviewBrowser.CoreWebView2.SetVirtualHostNameToFolderMapping(Microsoft.PowerToys.FilePreviewCommon.MonacoHelper.VirtualHostName, Microsoft.PowerToys.FilePreviewCommon.MonacoHelper.MonacoDirectory, CoreWebView2HostResourceAccessKind.Allow);
+                    PreviewBrowser.CoreWebView2.SetVirtualHostNameToFolderMapping(Previewers.MonacoHelper.ContentHostName, TempFolderPath.Path, CoreWebView2HostResourceAccessKind.Allow);
 
                     // Remove resource filter for dev files (Monaco needs to load resources)
                     RemoveResourceFilter();
@@ -187,6 +257,7 @@ namespace Peek.FilePreviewer.Controls
                 else
                 {
                     PreviewBrowser.CoreWebView2.ClearVirtualHostNameToFolderMapping(Microsoft.PowerToys.FilePreviewCommon.MonacoHelper.VirtualHostName);
+                    PreviewBrowser.CoreWebView2.ClearVirtualHostNameToFolderMapping(Previewers.MonacoHelper.ContentHostName);
                     ApplyResourceFilter();
                 }
             }
@@ -227,10 +298,12 @@ namespace Peek.FilePreviewer.Controls
                 if (IsDevFilePreview)
                 {
                     PreviewBrowser.CoreWebView2.SetVirtualHostNameToFolderMapping(Microsoft.PowerToys.FilePreviewCommon.MonacoHelper.VirtualHostName, Microsoft.PowerToys.FilePreviewCommon.MonacoHelper.MonacoDirectory, CoreWebView2HostResourceAccessKind.Allow);
+                    PreviewBrowser.CoreWebView2.SetVirtualHostNameToFolderMapping(Previewers.MonacoHelper.ContentHostName, TempFolderPath.Path, CoreWebView2HostResourceAccessKind.Allow);
                 }
                 else
                 {
                     PreviewBrowser.CoreWebView2.ClearVirtualHostNameToFolderMapping(Microsoft.PowerToys.FilePreviewCommon.MonacoHelper.VirtualHostName);
+                    PreviewBrowser.CoreWebView2.ClearVirtualHostNameToFolderMapping(Previewers.MonacoHelper.ContentHostName);
                 }
 
                 PreviewBrowser.CoreWebView2.DOMContentLoaded += CoreWebView2_DOMContentLoaded;
@@ -446,6 +519,8 @@ namespace Peek.FilePreviewer.Controls
 
         private void CoreWebView2_DOMContentLoaded(CoreWebView2 sender, CoreWebView2DOMContentLoadedEventArgs args)
         {
+            _monacoPageLoaded = _navigatingToMonaco;
+
             // If the file being previewed is HTML or HTM, reset the background color to its original state.
             // This is done to ensure that HTML and HTM files are displayed as intended, with their own background settings.
             // This shouldn't be done for dev file previewer.

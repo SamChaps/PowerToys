@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 
 using ManagedCommon;
@@ -16,6 +17,11 @@ namespace Peek.FilePreviewer.Previewers
     public class MonacoHelper
     {
         public static readonly HashSet<string> SupportedMonacoFileTypes = GetExtensions();
+
+        /// <summary>
+        /// Virtual host mapped to Peek's temp folder while a Monaco page is shown; the page reads reused content from it.
+        /// </summary>
+        public const string ContentHostName = "powertoyspeekcontent";
 
         public static HashSet<string> GetExtensions()
         {
@@ -47,20 +53,25 @@ namespace Peek.FilePreviewer.Previewers
         /// <summary>
         /// Prepares temp html for the previewing
         /// </summary>
-        public static string PreviewTempFile(string fileText, string extension, string tempFolder, bool tryFormat, bool wrapText, bool stickyScroll, int fontSize, bool minimap)
+        public static string PreviewTempFile(string fileText, string extension, string tempFolder, bool tryFormat, bool wrapText, bool stickyScroll, int fontSize, bool minimap, out string setContentScript)
         {
-            return PreviewTempFile(fileText, extension, tempFolder, tryFormat, wrapText, stickyScroll, fontSize, minimap, ThemeHelpers.GetEffectiveAppTheme);
+            return PreviewTempFile(fileText, extension, tempFolder, tryFormat, wrapText, stickyScroll, fontSize, minimap, ThemeHelpers.GetEffectiveAppTheme, out setContentScript);
         }
 
         internal static string PreviewTempFile(string fileText, string extension, string tempFolder, bool tryFormat, bool wrapText, bool stickyScroll, int fontSize, bool minimap, Func<AppTheme> getAppTheme)
         {
+            return PreviewTempFile(fileText, extension, tempFolder, tryFormat, wrapText, stickyScroll, fontSize, minimap, getAppTheme, out _);
+        }
+
+        internal static string PreviewTempFile(string fileText, string extension, string tempFolder, bool tryFormat, bool wrapText, bool stickyScroll, int fontSize, bool minimap, Func<AppTheme> getAppTheme, out string setContentScript)
+        {
             ArgumentNullException.ThrowIfNull(getAppTheme);
 
             // TODO: check if file is too big, add MaxFileSize to settings
-            return InitializeIndexFileAndSelectedFile(fileText, extension, tempFolder, tryFormat, wrapText, stickyScroll, fontSize, minimap, getAppTheme);
+            return InitializeIndexFileAndSelectedFile(fileText, extension, tempFolder, tryFormat, wrapText, stickyScroll, fontSize, minimap, getAppTheme, out setContentScript);
         }
 
-        private static string InitializeIndexFileAndSelectedFile(string fileContent, string extension, string tempFolder, bool tryFormat, bool wrapText, bool stickyScroll, int fontSize, bool minimap, Func<AppTheme> getAppTheme)
+        private static string InitializeIndexFileAndSelectedFile(string fileContent, string extension, string tempFolder, bool tryFormat, bool wrapText, bool stickyScroll, int fontSize, bool minimap, Func<AppTheme> getAppTheme, out string setContentScript)
         {
             string vsCodeLangSet = Microsoft.PowerToys.FilePreviewCommon.MonacoHelper.GetLanguage(extension);
 
@@ -82,6 +93,22 @@ namespace Peek.FilePreviewer.Previewers
 
             string base64FileCode = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(fileContent));
             string theme = getAppTheme() == AppTheme.Dark ? "dark" : "light";
+
+            // Same content and settings as the page below, for pushing into an already loaded Monaco page.
+            // The text goes into its own file that the page reads through the ContentHostName mapping;
+            // passing it inline would keep a multi-MB script string per file alive in the host.
+            string contentName = Guid.NewGuid().ToString() + ".txt";
+            File.WriteAllText(Path.Combine(tempFolder, contentName), fileContent, new UTF8Encoding(false));
+            setContentScript = string.Format(
+                CultureInfo.InvariantCulture,
+                "ptSetContent({0}, {1}, {2}, {3}, {4}, {5}, {6})",
+                JsonSerializer.Serialize("https://" + ContentHostName + "/" + contentName),
+                JsonSerializer.Serialize(vsCodeLangSet),
+                JsonSerializer.Serialize(theme),
+                wrapText ? "true" : "false",
+                minimap ? "true" : "false",
+                stickyScroll ? "true" : "false",
+                fontSize.ToString(CultureInfo.InvariantCulture));
 
             // prepping index html to load in
             string html = Microsoft.PowerToys.FilePreviewCommon.MonacoHelper.ReadIndexHtml();

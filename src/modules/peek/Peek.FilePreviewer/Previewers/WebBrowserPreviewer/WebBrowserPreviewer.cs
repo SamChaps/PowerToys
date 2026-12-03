@@ -51,6 +51,9 @@ namespace Peek.FilePreviewer.Previewers
         [ObservableProperty]
         private bool customContextMenu;
 
+        [ObservableProperty]
+        private string? monacoScript;
+
         private bool disposed;
 
         public WebBrowserPreviewer(IFileSystemItem file, IPreviewSettings previewSettings)
@@ -122,6 +125,7 @@ namespace Peek.FilePreviewer.Previewers
                 bool isDevFilePreview = false;
                 bool customContextMenu = false;
                 Uri previewUri;
+                string? monacoScript = null;
 
                 // Determine preview strategy based on file type priority
                 if (extension == ".md")
@@ -157,13 +161,17 @@ namespace Peek.FilePreviewer.Previewers
                     isDevFilePreview = true;
                     customContextMenu = true;
                     var raw = await ReadHelper.Read(File.Path.ToString(), _previewSettings.SourceCodeMaxFileSizeBytes, cancellationToken).ConfigureAwait(false);
-                    previewUri = new Uri(MonacoHelper.PreviewTempFile(raw, extension, TempFolderPath.Path, _previewSettings.SourceCodeTryFormat, _previewSettings.SourceCodeWrapText, _previewSettings.SourceCodeStickyScroll, _previewSettings.SourceCodeFontSize, _previewSettings.SourceCodeMinimap));
+                    previewUri = new Uri(MonacoHelper.PreviewTempFile(raw, extension, TempFolderPath.Path, _previewSettings.SourceCodeTryFormat, _previewSettings.SourceCodeWrapText, _previewSettings.SourceCodeStickyScroll, _previewSettings.SourceCodeFontSize, _previewSettings.SourceCodeMinimap, out var setContentScript));
+                    monacoScript = setContentScript;
                 }
 
                 await Dispatcher.RunOnUiThread(() =>
                 {
                     IsDevFilePreview = isDevFilePreview;
                     CustomContextMenu = customContextMenu;
+
+                    // Set before Preview: the browser control reads it when Preview changes.
+                    MonacoScript = monacoScript;
                     Preview = previewUri;
                 });
             });
